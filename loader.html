@@ -103,19 +103,42 @@
     var appEl   = document.getElementById('app');
     var started = false;   // iframeを起動したか（二重起動防止）
 
+    // ── 訪問IDの受け渡し ──
+    //   親(LP)のアクセスログの訪問ID(sess_xxxx)を受け取り、Streamlit へ &sid= で渡す。
+    //   これで「LPの閲覧 → カード押下 → 検証」が同じIDでつながる。IDはただの乱数で個人情報ではない。
+    //   src=lp は「LPに埋め込まれて開いた」印（IDが取れなくても、直接開いた場合と区別できる）。
+    var LP_ORIGIN = /^https:\/\/(www\.)?semura-lab\.com$/;
+    var SID_RE = /^sess_[a-z0-9]{4,20}$/;
+    var lpSid = "";
+    function withSid(src) {
+      var embedded = false;
+      try { embedded = window.parent !== window; } catch (e) { embedded = true; }
+      if (embedded) src += "&src=lp";
+      return lpSid ? (src + "&sid=" + encodeURIComponent(lpSid)) : src;
+    }
+
     function startApp(stealth) {
       if (started) return;
       started = true;
       var src = stealth ? (BASE_SRC + "&stealth=" + encodeURIComponent(STEALTH_PASS))
                         : BASE_SRC;
-      appEl.src = withLang(withView(src));   // view・言語を最後に付与。ステルス有無に関わらず効く。
+      appEl.src = withLang(withView(withSid(src)));   // view・言語を最後に付与。ステルス有無に関わらず効く。
     }
 
+    var pendingStealth = null;   // 受け取ったステルス状態（訪問ID待ちの間だけ保持）
     // 親からの応答を待つ。{ semura_stealth_state: true/false } が来たらその値で起動。
     window.addEventListener('message', function(ev) {
       var d = ev.data;
-      if (d && typeof d.semura_stealth_state !== 'undefined') {
-        startApp(d.semura_stealth_state === true);
+      if (!d) return;
+      if (typeof d.semura_sid === 'string' && LP_ORIGIN.test(ev.origin) && SID_RE.test(d.semura_sid)) {
+        lpSid = d.semura_sid;
+        if (pendingStealth !== null) startApp(pendingStealth);
+      }
+      if (typeof d.semura_stealth_state !== 'undefined') {
+        pendingStealth = d.semura_stealth_state === true;
+        // 訪問IDが先に届いていればすぐ起動。まだなら少しだけ待つ（届かなくても必ず起動する）。
+        if (lpSid) startApp(pendingStealth);
+        else setTimeout(function(){ startApp(pendingStealth); }, 700);
       }
     });
 
@@ -133,7 +156,7 @@
 
     // 異常時フォールバック：親が一定時間まったく応答しない場合のみ素起動。
     // （通常は親が即応答するのでここには来ない。応答が来たら startApp 済みで無視される。）
-    setTimeout(function(){ clearInterval(qTimer); startApp(false); }, 4000);
+    setTimeout(function(){ clearInterval(qTimer); startApp(pendingStealth === true); }, 4000);
     // ─────────────────────────────────────────────────────────────
 
     var SECONDS = 4.8;   // ← ロード画面の表示時間。調整はここだけ
